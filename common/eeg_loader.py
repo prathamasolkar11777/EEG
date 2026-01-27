@@ -67,12 +67,6 @@ class EEGFileLoader:
         while True:
             for sample in self._read_file():
                 yield sample
-                
-                # Rate limiting
-                now = time.time()
-                if next_time > now:
-                    time.sleep(next_time - now)
-                next_time += period
             
             if not loop:
                 break

@@ -104,11 +104,7 @@ class MockEEGGenerator:
         self.time_counter += 1
         return sample
     
-    def stream_data(self, duration: float = None) -> Generator[np.ndarray, None, None]:
+    def stream(self) -> Generator[np.ndarray, None, None]:
         """Yield samples continuously."""
-        start_time = time.time()
         while True:
-            if duration and (time.time() - start_time) > duration:
-                break
             yield self.generate_sample()
-            time.sleep(self.duration_per_sample)
