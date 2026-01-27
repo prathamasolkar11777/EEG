@@ -1,0 +1,16 @@
+# Python Environment
+myenv/
+venv/
+*.pyc
+__pycache__/
+
+# Datasets (Too large for Git)
+Session1/
+
+# IDEs
+.vscode/
+.idea/
+
+# OS specific
+.DS_Store
+Thumbs.db
