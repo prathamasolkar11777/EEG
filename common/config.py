@@ -58,7 +58,6 @@ NUM_CHANNELS = 1
 # Sampling rate in Hz
 SAMPLING_RATE = 256
 
-# Data format ('json' or 'binary')
 # Binary is preferred for performance and was the source of bugs when mismatched
 DATA_FORMAT = 'binary'
 

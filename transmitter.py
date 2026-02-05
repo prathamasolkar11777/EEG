@@ -1,232 +1,287 @@
+# -*- coding: utf-8 -*-
 """
-EEG Data Transmitter.
-
-Sends synthetic EEG data over COM port or WiFi using the robust EEG packet format.
+EEG Data Transmitter
+Sends synthetic EEG data over COM port (USB-UART) or WiFi using EEG packet format
 """
 
-import sys
+import serial
+import socket
 import time
 import argparse
-import socket
-import serial
-import traceback
-from typing import Optional, Union
-
-from eeg_generator import MockEEGGenerator
-from common import config
-from common.config import get_logger, setup_logging
-from common.eeg_packet import eeg_build_frame
-from common.eeg_loader import EEGFileLoader
-
-logger = get_logger(__name__)
+import json
+from eeg_generator import EEGDataGenerator
+from eeg_packet import eeg_build_frame
+from typing import Optional
 
 class EEGTransmitter:
-    """Handles EEG data transmission with automatic reconnection."""
+    """Transmit EEG data over COM port or WiFi using EEG packet format"""
     
-    def __init__(self, 
-                 num_channels: int, 
-                 sampling_rate: int,
-                 mode: str, 
-                 file_path: Optional[str] = None,
-                 **kwargs):
-        self.num_channels = num_channels
-        self.sampling_rate = sampling_rate
-        self.mode = mode
-        self.connection_args = kwargs
+    # EEG packet format constants
+    SAMPLE_RATE_250HZ = 0xFA
+    SAMPLE_RATE_500HZ = 0xF4
+    PACKET_TYPE = 0x01
+    VERSION = 0x01
+    CHANNEL_COUNT = 0x08  # Must be 8
+    FLAGS = 0x03  # Bit 0: signed 24-bit, Bit 1: big-endian
+    
+    def __init__(self, num_channels: int = 8, sampling_rate: int = 256,
+                 transmission_mode: str = 'wifi', **kwargs):
+        """
+        Initialize transmitter.
         
-        # Setup Data Source
-        if file_path:
-            logger.info(f"Using File Source: {file_path}")
-            self.loader = EEGFileLoader(file_path, sampling_rate=sampling_rate)
-            # Update num_channels from file
-            file_ch = self.loader.get_num_channels()
-            if self.num_channels != file_ch:
-                logger.warning(f"Overriding channels {self.num_channels} -> {file_ch} from file.")
-                self.num_channels = file_ch
-            self.generator = self.loader.stream()
-        else:
-            logger.info("Using Mock Generator")
-            self.mock_gen = MockEEGGenerator(num_channels, sampling_rate)
-            self.generator = self.mock_gen.stream()
-            
-        # State
-        self.connection: Union[socket.socket, serial.Serial, None] = None
+        Args:
+            num_channels: Number of EEG channels (8, 16, or 32)
+            sampling_rate: Sampling rate in Hz (250 or 500 supported)
+            transmission_mode: 'com' or 'wifi'
+            **kwargs: Additional arguments for the specific mode
+        """
+        if num_channels not in [8, 16, 32]:
+            raise ValueError("Number of channels must be 8, 16, or 32")
+        self.num_channels = num_channels
+        
+        if transmission_mode not in ['com', 'wifi']:
+            raise ValueError("transmission_mode must be 'com' or 'wifi'")
+        
+        if sampling_rate not in [250, 500]:
+            raise ValueError("Sampling rate must be 250 or 500 Hz")
+        
+        self.sampling_rate = sampling_rate
+        self.sample_rate_code = self.SAMPLE_RATE_250HZ if sampling_rate == 250 else self.SAMPLE_RATE_500HZ
+        self.transmission_mode = transmission_mode
+        self.eeg_gen = EEGDataGenerator(num_channels, sampling_rate)
+        self.connection = None
         self.is_connected = False
         self.sequence = 0
         self.start_time = time.time()
         
-        # Rate coding for header
-        if sampling_rate == 250:
-            self.rate_code = 0xFA
-        elif sampling_rate == 500:
-            self.rate_code = 0xF4
+        if transmission_mode == 'com':
+            self._init_com_connection(kwargs)
         else:
-            self.rate_code = 0x00 # Custom/Other
-            
-    def __enter__(self):
-        self.connect()
-        return self
+            self._init_wifi_connection(kwargs)
+    
+    def _init_com_connection(self, kwargs):
+        """Initialize COM/Serial connection"""
+        port = kwargs.get('port', 'COM6')
+        baudrate = kwargs.get('baudrate', 115200)
+        timeout = kwargs.get('timeout', 1.0)
         
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        self.close()
-        
-    def connect(self):
-        """Establish connection based on mode."""
-        if self.is_connected:
-            return
-
         try:
-            if self.mode == 'com':
-                port = self.connection_args.get('port', config.COM_PORT)
-                baud = self.connection_args.get('baudrate', config.COM_BAUDRATE)
-                logger.info(f"Connecting to Serial {port} @ {baud}...")
-                
-                self.connection = serial.Serial(
-                    port=port,
-                    baudrate=baud,
-                    timeout=1.0
-                )
-                self.is_connected = True
-                logger.info("Serial Connected.")
-                
-            elif self.mode == 'wifi':
-                host = self.connection_args.get('host', config.WIFI_HOST)
-                port = self.connection_args.get('port', config.WIFI_PORT)
-                logger.info(f"Connecting to WiFi {host}:{port}...")
-                
-                self.connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                self.connection.connect((host, port))
-                self.is_connected = True
-                logger.info("WiFi Connected.")
-                
-        except Exception as e:
-            logger.error(f"Connection failed: {e}")
-            self.is_connected = False
-            # We don't raise here to allow retry logic in loop if needed, 
-            # but for initial connect we might want to be strict.
-            
-    def close(self):
-        """Cleanly close connection."""
-        if self.connection:
-            try:
-                self.connection.close()
-            except Exception as e:
-                logger.error(f"Error closing connection: {e}")
-        self.is_connected = False
-        logger.info("Connection closed.")
-
-    def send_packet(self) -> bool:
-        """Generate and send one packet."""
-        if not self.is_connected:
-            return False
-            
-        try:
-            # 1. Generate Data
-            sample_uv = next(self.generator)
-            
-            # 2. Convert to Integers (Microvolts * 10 or similar? Protocol definition)
-            # eeg_packet assumes signed 24-bit.
-            # Let's map typical +/- 1000uV range to +/- 8388607
-            # Factor: ~8000
-            # Common gain factor for 24-bit ADCs (like ADS1299)
-            # simple scaling: val * 100 to keep 2 decimals
-            
-            sample_int = [int(x * 100) for x in sample_uv] 
-            
-            # 3. Build Frame
-            now_ms = int((time.time() - self.start_time) * 1000)
-            
-            packet = eeg_build_frame(
-                sequence=self.sequence,
-                timestamp_ms=now_ms,
-                sample_rate_code=self.rate_code,
-                samples=sample_int
+            self.connection = serial.Serial(
+                port=port,
+                baudrate=baudrate,
+                bytesize=serial.EIGHTBITS,
+                parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE,
+                timeout=timeout
             )
+            self.is_connected = True
+            print(f"? Connected to {port} at {baudrate} baud")
+        except serial.SerialException as e:
+            print(f"? Failed to connect to COM port: {e}")
+            self.is_connected = False
+    
+    def _init_wifi_connection(self, kwargs):
+        """Initialize WiFi socket connection"""
+        host = kwargs.get('host', 'localhost')
+        port = kwargs.get('port', 5005)
+        
+        try:
+            self.connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.connection.connect((host, port))
+            self.is_connected = True
+            print(f"? Connected to {host}:{port} via WiFi")
+        except socket.error as e:
+            print(f"? Failed to connect via WiFi: {e}")
+            self.is_connected = False
+    
+    def _create_packet(self, sample) -> bytes:
+        """
+        Create an EEG packet frame per specification.
+        
+        Uses COBS framing with 0x00 delimiter and CRC-16-CCITT-FALSE.
+        
+        Args:
+            sample: 8-channel EEG sample (array-like)
             
-            # 4. Send
-            if self.mode == 'com':
-                self.connection.write(packet)
+        Returns:
+            COBS-encoded frame with trailing 0x00 delimiter
+        """
+        # Convert floating-point samples to signed 24-bit integers
+        # Typical EEG range: -1000 to +1000 ï¿½V, map to 24-bit range
+        samples_int24 = []
+        for value in sample:
+            # Scale from float to 24-bit signed (-8388608 to 8388607)
+            int_value = int(value * 8388607 / 1000.0)  # Normalize to 1mV = 8388.607 units
+            int_value = max(-8388608, min(8388607, int_value))  # Clamp to 24-bit range
+            samples_int24.append(int_value)
+        
+        # Calculate timestamp in microseconds since start
+        elapsed = time.time() - self.start_time
+        timestamp_us = int(elapsed * 1_000_000) & 0xFFFFFFFF  # Keep in 32-bit range
+        
+        # Build frame
+        frame = eeg_build_frame(
+            sequence=self.sequence,
+            timestamp_us=timestamp_us,
+            sample_rate_code=self.sample_rate_code,
+            samples=samples_int24,
+            flags=self.FLAGS
+        )
+        
+        # Increment sequence for next packet
+        self.sequence = (self.sequence + 1) & 0xFF
+        
+        return frame
+    
+    def _create_json_packet(self, sample) -> bytes:
+        """Create JSON-formatted packet (easier to debug)"""
+        packet = {
+            'format_version': self.DATA_FORMAT_VERSION,
+            'num_channels': self.num_channels,
+            'sampling_rate': self.sampling_rate,
+            'timestamp': time.time(),
+            'data': sample.tolist()
+        }
+        return json.dumps(packet).encode('utf-8') + b'\n'
+    
+    def send_sample(self, use_json: bool = True) -> bool:
+        """
+        Send a single EEG sample.
+        
+        Args:
+            use_json: Ignored (now uses EEG packet format)
+            
+        Returns:
+            True if successful, False otherwise
+        """
+        if not self.is_connected:
+            print("Not connected")
+            return False
+        
+        try:
+            sample = self.eeg_gen.generate_sample()
+            packet = self._create_packet(sample)
+            
+            if self.transmission_mode == 'com':
+                bytes_sent = self.connection.write(packet)
+                # Debug: print first few packets
+                if self.sequence <= 3:
+                    print(f"[TX] Sent packet {self.sequence}: {bytes_sent} bytes, frame ends with {packet[-5:]}")
             else:
                 self.connection.sendall(packet)
-                
-            self.sequence = (self.sequence + 1) % 256
-            return True
+                if self.sequence <= 3:
+                    print(f"[TX] Sent packet {self.sequence}: {len(packet)} bytes via WiFi")
             
+            return True
         except Exception as e:
-            logger.error(f"Send failed: {e}")
+            print(f"Error sending data: {e}")
             self.is_connected = False
-            self.close()
             return False
-
-    def stream(self, duration: Optional[float] = None):
-        """Main streaming loop."""
-        logger.info("Starting stream...")
-        start_time = time.time()
-        packets_sent = 0
+    
+    def stream_data(self, duration: float = None, use_json: bool = True, 
+                   verbose: bool = False):
+        """
+        Stream EEG data continuously.
         
-        while True:
-            # Duration check
-            if duration and (time.time() - start_time) > duration:
-                break
+        Args:
+            duration: Duration to stream in seconds (None for infinite)
+            use_json: Ignored (now uses EEG packet format)
+            verbose: Print status messages
+        """
+        if not self.is_connected:
+            print("? Not connected. Cannot stream data.")
+            return
+        
+        start_time = time.time()
+        sample_count = 0
+        
+        print(f"Starting data stream ({self.num_channels} channels, {self.sampling_rate} Hz)...")
+        print(f"Using EEG packet format: COBS+0x00, CRC-16-CCITT-FALSE")
+        
+        try:
+            while True:
+                if duration and (time.time() - start_time) > duration:
+                    break
                 
-            # Reconnection logic
-            if not self.is_connected:
-                logger.warning("Connection lost. Retrying in 2s...")
-                time.sleep(2)
-                self.connect()
-                continue
-                
-            # Send
-            if self.send_packet():
-                packets_sent += 1
-                if packets_sent % self.sampling_rate == 0:
-                    logger.debug(f"Sent {packets_sent} packets...")
+                if self.send_sample():
+                    sample_count += 1
                     
-            # Rate limiting
-            # Simple sleep is inaccurate, but sufficient for this demo.
-            #Ideally use a precise timer loop.
-            time.sleep(1.0 / self.sampling_rate)
+                    if verbose and sample_count % 100 == 0:
+                        elapsed = time.time() - start_time
+                        rate = sample_count / elapsed
+                        print(f"Sent {sample_count} packets ({rate:.1f} Hz)")
+                
+                # Respect sampling rate
+                time.sleep(1 / self.sampling_rate)
+        
+        except KeyboardInterrupt:
+            print(f"\n? Stream stopped. Total packets sent: {sample_count}")
+    
+    def close(self):
+        """Close the connection"""
+        if self.connection:
+            try:
+                if self.transmission_mode == 'com':
+                    self.connection.close()
+                else:
+                    self.connection.close()
+                self.is_connected = False
+                print("? Connection closed")
+            except Exception as e:
+                print(f"? Error closing connection: {e}")
 
-def main():
-    parser = argparse.ArgumentParser(description="EEG Transmitter")
-    parser.add_argument('--mode', choices=['com', 'wifi'], default=config.TRANSMISSION_MODE, help="Transmission mode")
-    parser.add_argument('--port', default=config.COM_PORT, help="COM port (for com mode)")
-    parser.add_argument('--host', default=config.WIFI_HOST, help="Target Host (for wifi mode)")
-    parser.add_argument('--channels', type=int, default=config.NUM_CHANNELS, help="Number of channels")
-    parser.add_argument('--file', type=str, default=None, help="Path to CSV file for playback")
-    parser.add_argument('--baud', type=int, default=config.COM_BAUDRATE, help="Baudrate for COM mode")
-    parser.add_argument('--wifi-port', type=int, default=config.WIFI_PORT, help="Port for WiFi mode")
-    parser.add_argument('--verbose', action='store_true')
-    parser.add_argument('--duration', type=float, default=None)
+
+# Command-line interface
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description='EEG Data Transmitter (EEG Packet Format)')
+    parser.add_argument('--channels', type=int, default=8, choices=[8, 16, 32],
+                       help='Number of channels (8, 16, or 32; default: 8)')
+    parser.add_argument('--rate', type=int, default=250, choices=[250, 500],
+                       help='Sampling rate in Hz (250 or 500, default: 250)')
+    parser.add_argument('--mode', type=str, default='wifi', choices=['com', 'wifi'],
+                       help='Transmission mode: com or wifi (default: wifi)')
+    parser.add_argument('--port', type=str, default='COM6',
+                       help='COM port (if using COM mode) or port number (default: COM6/5005)')
+    parser.add_argument('--host', type=str, default='localhost',
+                       help='Host address for WiFi mode (default: localhost)')
+    parser.add_argument('--baudrate', type=int, default=115200,
+                       help='Baud rate for COM mode (default: 115200)')
+    parser.add_argument('--duration', type=float, default=None,
+                       help='Duration to stream in seconds (None for infinite)')
+    parser.add_argument('--verbose', action='store_true',
+                       help='Enable verbose output')
     
     args = parser.parse_args()
     
-    setup_logging(args.verbose)
+    # Validate sampling rate
+    if args.rate not in [250, 500]:
+        args.rate = 250  # Adjust to nearest valid rate
+        print("? Adjusting rate to 250 Hz (maps to 250 Hz code 0xFA)")
     
-    conn_kwargs = {}
+    # Create transmitter
     if args.mode == 'com':
-        conn_kwargs['port'] = args.port
-        conn_kwargs['baudrate'] = args.baud
-    else: # wifi
-        conn_kwargs['host'] = args.host
-        conn_kwargs['port'] = args.wifi_port
+        tx = EEGTransmitter(
+            num_channels=args.channels,
+            sampling_rate=args.rate,
+            transmission_mode='com',
+            port=args.port,
+            baudrate=args.baudrate
+        )
+    else:
+        # For WiFi, port argument is used as the server port
+        try:
+            port_num = int(args.port)
+        except ValueError:
+            port_num = 5005
         
-    transmitter = EEGTransmitter(
-        num_channels=args.channels,
-        sampling_rate=config.SAMPLING_RATE,
-        mode=args.mode,
-        file_path=args.file,
-        **conn_kwargs
-    )
+        tx = EEGTransmitter(
+            num_channels=args.channels,
+            sampling_rate=args.rate,
+            transmission_mode='wifi',
+            host=args.host,
+            port=port_num
+        )
     
-    try:
-        with transmitter:
-            transmitter.stream(args.duration)
-    except KeyboardInterrupt:
-        logger.info("Stopped by user.")
-    except Exception as e:
-        logger.critical(f"Fatal error: {e}")
-        traceback.print_exc()
-
-if __name__ == "__main__":
-    main()
+    # Stream data
+    tx.stream_data(duration=args.duration, verbose=args.verbose)
+    tx.close()
