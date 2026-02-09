@@ -1,0 +1,280 @@
+
+import React, { useEffect, useState, useCallback } from 'react';
+import Oscilloscope from './components/Oscilloscope';
+import Controls from './components/Controls';
+import SpectrumAnalyzer from './components/SpectrumAnalyzer';
+import { eegSocket } from './services/socket';
+import { Activity, Radio, Cpu, Wifi } from 'lucide-react';
+
+const getApiUrl = (path) => {
+  if (import.meta.env.VITE_API_URL) {
+    return `${import.meta.env.VITE_API_URL}${path}`;
+  }
+  return `http://${window.location.hostname}:8000${path}`;
+};
+
+// Custom hook since we are avoiding extra dependencies
+function useDebounce(value, delay) {
+  const [debouncedValue, setDebouncedValue] = useState(value);
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedValue(value);
+    }, delay);
+    return () => {
+      clearTimeout(handler);
+    };
+  }, [value, delay]);
+  return debouncedValue;
+}
+
+function App() {
+  const [data, setData] = useState(null);
+  const [stats, setStats] = useState({ fps: 0 });
+  const [isConnected, setIsConnected] = useState(false);
+
+  // The 'Truth' State for the Simulation
+  const [config, setConfig] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Fetch initial state
+  useEffect(() => {
+    const fetchStatus = async () => {
+      try {
+        const res = await fetch(getApiUrl('/status'));
+        if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+        const initialConfig = await res.json();
+        // Ensure params match what we expect
+        setConfig(initialConfig);
+      } catch (err) {
+        console.error("Failed to fetch initial status:", err);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+    fetchStatus();
+  }, []);
+
+  // WebSocket Connection
+  useEffect(() => {
+    eegSocket.connect();
+    let lastTime = performance.now();
+    let frames = 0;
+
+    const unsubscribeData = eegSocket.subscribe((newData) => {
+      setData(newData);
+      frames++;
+      const now = performance.now();
+      if (now - lastTime >= 1000) {
+        setStats(prev => ({ ...prev, fps: frames }));
+        frames = 0;
+        lastTime = now;
+      }
+    });
+
+    const unsubscribeStatus = eegSocket.onStatusChange((status) => {
+      setIsConnected(status);
+      if (!status) {
+        setStats(prev => ({ ...prev, fps: 0 })); // Reset FPS if disconnected
+      }
+    });
+
+    return () => {
+      unsubscribeData();
+      unsubscribeStatus();
+      eegSocket.disconnect();
+    };
+  }, []);
+
+
+  // Handle Config Changes (Sliders, Toggles)
+  // We update local UI immediately (Optimistic) and debounce the network call
+  const debouncedConfig = useDebounce(config, 200);
+
+  useEffect(() => {
+    const syncConfig = async () => {
+      if (!debouncedConfig) return;
+      
+      const paramsToSend = {
+        alpha_amp: debouncedConfig.alpha_amp,
+        beta_amp: debouncedConfig.beta_amp,
+        theta_amp: debouncedConfig.theta_amp,
+        noise_amp: debouncedConfig.noise_amp,
+        mode: debouncedConfig.mode,
+        file_path: debouncedConfig.file_path
+      };
+
+      try {
+        await fetch(getApiUrl('/control'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'update', params: paramsToSend })
+        });
+      } catch (e) {
+        console.error("Failed to sync config:", e);
+      }
+    };
+    syncConfig();
+  }, [debouncedConfig]);
+
+  const handleConfigChange = (newConfig) => {
+    setConfig(newConfig); // Instant UI update
+  };
+  
+  const handleFileUpload = async (file) => {
+      const formData = new FormData();
+      formData.append('file', file);
+      
+      try {
+          const res = await fetch(getApiUrl('/upload'), {
+              method: 'POST',
+              body: formData
+          });
+          const data = await res.json();
+          if (data.status === 'ok') {
+              setConfig(data.state); // Update full state from server
+          } else {
+              console.error("Upload failed:", data.message);
+              alert("Upload failed: " + data.message);
+          }
+      } catch (e) {
+          console.error("Upload error:", e);
+          alert("Upload error");
+      }
+  };
+
+  const handleToggleRun = async () => {
+    const newRunningState = !config.running;
+    setConfig(prev => ({ ...prev, running: newRunningState })); // Optimistic
+
+    try {
+      await fetch(getApiUrl('/control'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: newRunningState ? 'start' : 'stop' })
+      });
+    } catch (e) {
+      console.error("Failed to toggle run:", e);
+      setConfig(prev => ({ ...prev, running: !newRunningState })); // Revert
+    }
+  };
+
+
+  return (
+    <div className="flex flex-col h-screen p-4 gap-4 bg-gray-900 text-white overflow-hidden">
+      {/* HUD Header */}
+      <header className="flex justify-between items-center bg-black/40 border-b border-white/10 pb-2 px-2 flex-shrink-0">
+        <div className="flex items-center gap-4">
+          <div className="w-8 h-8 flex items-center justify-center border border-cyan-500/50 bg-cyan-900/20 rounded-sm">
+            <Cpu size={18} className="text-cyan-400" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold tracking-widest text-white mono">
+              NEURO<span className="text-cyan-400">GEN</span>
+              <span className="text-[10px] text-gray-500 ml-2 align-top">SYS.v2.7</span>
+            </h1>
+          </div>
+        </div>
+
+        {/* Status Indicators */}
+        <div className="flex gap-6 mono text-xs">
+          <div className="flex items-center gap-2 text-gray-400">
+            <Radio size={12} className={isConnected ? "text-green-500" : "text-red-500"} />
+            <span>LINK: {isLoading ? "INIT..." : (isConnected ? "READY" : "OFFLINE")}</span>
+          </div>
+          <div className="flex items-center gap-2 text-gray-400">
+            <Activity size={12} className="text-cyan-400" />
+            <span>FPS: {stats.fps}</span>
+          </div>
+          <div className="flex items-center gap-2 text-gray-400">
+            <Wifi size={12} />
+            <span>WS: 8000</span>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Command Center Flex Layout */}
+      <main className="flex-1 flex gap-4 min-h-0">
+
+        {/* LEFT: Controls Panel - Fixed Width */}
+        <aside className="w-80 flex flex-col gap-4 flex-shrink-0">
+          <div className="tech-panel flex-1 rounded-sm p-4 overflow-y-auto">
+            {config ? (
+              <Controls
+                config={config}
+                onConfigChange={handleConfigChange}
+                onToggleRun={handleToggleRun}
+                onFileUpload={handleFileUpload}
+              />
+            ) : (
+              <div className="flex flex-col items-center justify-center h-full text-cyan-500 mono text-sm gap-2">
+                {isLoading ? (
+                   <span className="animate-pulse">INITIALIZING CONTROL UPLINK...</span>
+                ) : (
+                   <>
+                     <span className="text-red-500">CONNECTION LOST</span>
+                     <button 
+                       onClick={() => window.location.reload()}
+                       className="px-3 py-1 bg-red-900/30 border border-red-500/50 rounded hover:bg-red-900/50 text-xs"
+                     >
+                       RETRY
+                     </button>
+                   </>
+                )}
+              </div>
+            )}
+          </div>
+          {/* System Log */}
+          <div className="tech-panel h-32 rounded-sm p-3 text-[10px] mono text-gray-500 overflow-hidden flex-shrink-0 show-scrollbar">
+            <div className="border-b border-white/5 mb-1 pb-1 text-gray-400 font-bold">SYSTEM LOG</div>
+            {config && config.running ? (
+              <div className="text-green-500/80 mb-1">&gt; SIMULATION RUNNING [{config.mode.toUpperCase()}]</div>
+            ) : (
+              <div className="text-yellow-500/80 mb-1">&gt; STANDBY</div>
+            )}
+
+            {data ? (
+              <div className="text-cyan-600/80 font-mono leading-tight">
+                [RX] PKT_SEQ: {data.timestamp.toFixed(4).slice(-6)} <br />
+                [CH] ACTIVE: {config?.channels || 8} <br />
+                [RT] RATE: {data.rate}Hz <br />
+              </div>
+            ) : (
+              <div className="text-red-500/50 blink">NO SIGNAL...</div>
+            )}
+          </div>
+        </aside>
+
+        {/* RIGHT: Visualizations - Grows to fill */}
+        <section className="flex-1 flex flex-col gap-4 min-w-0">
+          {/* Oscilloscope */}
+          <div className="tech-panel flex-[2] rounded-sm relative group overflow-hidden flex flex-col">
+            <div className="absolute top-0 left-0 bg-cyan-900/30 px-2 py-1 text-[10px] mono text-cyan-300 border-r border-b border-cyan-500/30 z-10">
+              RAW SIGNAL MONITOR [CH 1-8]
+            </div>
+            {/* Grid Overlay */}
+            <div className="absolute inset-0 pointer-events-none z-0"
+              style={{ backgroundImage: 'linear-gradient(rgba(0,255,255,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(0,255,255,0.05) 1px, transparent 1px)', backgroundSize: '40px 40px' }}>
+            </div>
+
+            <div className="flex-1 w-full relative z-0">
+              <Oscilloscope data={data} channels={8} samplingRate={250} />
+            </div>
+          </div>
+
+          {/* Spectrum */}
+          <div className="tech-panel flex-1 rounded-sm relative overflow-hidden flex flex-col">
+            <div className="absolute top-0 left-0 bg-purple-900/30 px-2 py-1 text-[10px] mono text-purple-300 border-r border-b border-purple-500/30 z-10">
+              REAL-TIME FREQUENCY DOMAIN (DFT)
+            </div>
+            <div className="flex-1 w-full relative">
+              <SpectrumAnalyzer data={data} />
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  );
+}
+
+export default App;

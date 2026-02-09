@@ -1,0 +1,18 @@
+2026-02-10 00:20:42,228 |     INFO | === STARTING MQTT TEST SUITE ===
+2026-02-10 00:20:42,248 |     INFO | [Publisher] Connected successfully to localhost:1883
+2026-02-10 00:20:42,362 |     INFO | [Subscriber] Connected successfully to localhost:1883
+2026-02-10 00:20:42,462 |     INFO | [Subscriber] Subscribing to test/qos0 (QoS 0)
+2026-02-10 00:20:42,963 |     INFO | [Suite] PUB: test/qos0 (QoS 0)
+2026-02-10 00:20:42,964 |     INFO | [Subscriber] RECV: Topic=test/qos0, QoS=0, Latency=0.39ms
+2026-02-10 00:20:43,064 |     INFO | [Suite] PUB: test/qos0 (QoS 0)
+2026-02-10 00:20:43,065 |     INFO | [Subscriber] RECV: Topic=test/qos0, QoS=0, Latency=0.64ms
+2026-02-10 00:20:43,165 |     INFO | [Subscriber] Subscribing to test/qos1 (QoS 1)
+2026-02-10 00:20:43,667 |     INFO | [Suite] PUB: test/qos1 (QoS 1)
+2026-02-10 00:20:43,668 |     INFO | [Subscriber] RECV: Topic=test/qos1, QoS=1, Latency=0.29ms
+2026-02-10 00:20:43,768 |     INFO | [Suite] PUB: test/qos1 (QoS 1)
+2026-02-10 00:20:43,769 |     INFO | [Subscriber] RECV: Topic=test/qos1, QoS=1, Latency=0.62ms
+2026-02-10 00:20:43,869 |     INFO | [Subscriber] Subscribing to test/qos2 (QoS 2)
+2026-02-10 00:20:44,370 |     INFO | [Suite] PUB: test/qos2 (QoS 2)
+2026-02-10 00:20:44,371 |     INFO | [Subscriber] RECV: Topic=test/qos2, QoS=2, Latency=0.97ms
+2026-02-10 00:21:41,224 |     INFO | === STARTING MQTT TEST SUITE ===
+2026-02-10 00:21:46,271 |    ERROR | Failed to connect clients. Exiting.
