@@ -63,6 +63,12 @@ To make sure the receiving device knows exactly where one packet ends and the ne
 *   It adds a single `0x00` byte at the very end of the packet.
 *   **Benefit**: The receiver just looks for a `0x00` to know it has a full packet.
 
+### C. JSON Protocol (Software Layer)
+For web applications and easier debugging, we also support a standard JSON format.
+*   **Structure**: Human-readable text (e.g., `{"type": "eeg", "samples": [...]}`).
+*   **Delimiters**: Newline (`\n`) for stream separation.
+*   **Ref**: See `JSON_TRANSMISSION_SPEC.md` for full details.
+
 ---
 
 ## 5. Transmission: How Data is Sent
