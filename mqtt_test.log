@@ -16,3 +16,23 @@
 2026-02-10 00:20:44,371 |     INFO | [Subscriber] RECV: Topic=test/qos2, QoS=2, Latency=0.97ms
 2026-02-10 00:21:41,224 |     INFO | === STARTING MQTT TEST SUITE ===
 2026-02-10 00:21:46,271 |    ERROR | Failed to connect clients. Exiting.
+2026-02-10 00:25:35,071 |     INFO | === STARTING MQTT TEST SUITE ===
+2026-02-10 00:25:35,077 |     INFO | [Publisher] Connected successfully to localhost:1883
+2026-02-10 00:25:35,179 |     INFO | [Subscriber] Connected successfully to localhost:1883
+2026-02-10 00:25:35,286 |     INFO | [Subscriber] Subscribing to test/qos0 (QoS 0)
+2026-02-10 00:25:35,787 |     INFO | [Suite] PUB: test/qos0 (QoS 0)
+2026-02-10 00:25:35,788 |     INFO | [Subscriber] RECV: Topic=test/qos0, QoS=0, Latency=0.36ms
+2026-02-10 00:25:35,888 |     INFO | [Subscriber] Subscribing to test/qos1 (QoS 1)
+2026-02-10 00:25:36,389 |     INFO | [Suite] PUB: test/qos1 (QoS 1)
+2026-02-10 00:25:36,390 |     INFO | [Subscriber] RECV: Topic=test/qos1, QoS=1, Latency=0.33ms
+2026-02-10 00:25:36,490 |     INFO | [Subscriber] Subscribing to test/qos2 (QoS 2)
+2026-02-10 00:25:36,991 |     INFO | [Suite] PUB: test/qos2 (QoS 2)
+2026-02-10 00:25:37,092 |     INFO | Waiting for 3 messages...
+2026-02-10 00:25:40,093 |     INFO | === TEST SUMMARY ===
+2026-02-10 00:25:40,093 |     INFO | Messages Sent:     3
+2026-02-10 00:25:40,093 |     INFO | Messages Received: 2
+2026-02-10 00:25:40,093 |     INFO | Message Loss:      33.33%
+2026-02-10 00:25:40,094 |     INFO | Avg Latency:       0.34ms
+2026-02-10 00:25:40,094 |     INFO | Testing LWT...
+2026-02-10 00:25:40,094 |     INFO | [Subscriber] Subscribing to test/lwt (QoS 1)
+2026-02-10 00:25:40,100 |     INFO | === TEST SUITE COMPLETE ===

@@ -9,9 +9,12 @@ import socket
 import time
 import argparse
 import json
-from eeg_generator import EEGDataGenerator
-from eeg_packet import eeg_build_frame
+from .eeg_generator import MockEEGGenerator as EEGDataGenerator
+from .common.eeg_packet import eeg_build_frame
 from typing import Optional
+import importlib
+from .common import config
+
 
 class EEGTransmitter:
     """Transmit EEG data over COM port or WiFi using EEG packet format"""
@@ -134,14 +137,21 @@ class EEGTransmitter:
         return frame
     
     def _create_json_packet(self, sample) -> bytes:
-        """Create JSON-formatted packet (easier to debug)"""
+        """Create standard JSON-formatted packet"""
+        # Create packet dict matching the spec
         packet = {
-            'format_version': self.DATA_FORMAT_VERSION,
-            'num_channels': self.num_channels,
-            'sampling_rate': self.sampling_rate,
-            'timestamp': time.time(),
-            'data': sample.tolist()
+            'type': 'eeg', # Explicit type
+            'version': self.VERSION,
+            'sequence': self.sequence,
+            'timestamp': time.time() - self.start_time, # Relative time in seconds
+            'rate_code': self.sample_rate_code,
+            'channels': self.num_channels,
+            'samples': sample.tolist() if hasattr(sample, 'tolist') else list(sample)
         }
+        
+        # Increment sequence
+        self.sequence = (self.sequence + 1) & 0xFF
+        
         return json.dumps(packet).encode('utf-8') + b'\n'
     
     def send_sample(self, use_json: bool = True) -> bool:
@@ -160,17 +170,20 @@ class EEGTransmitter:
         
         try:
             sample = self.eeg_gen.generate_sample()
-            packet = self._create_packet(sample)
+            if use_json:
+                packet = self._create_json_packet(sample)
+            else:
+                packet = self._create_packet(sample)
             
             if self.transmission_mode == 'com':
                 bytes_sent = self.connection.write(packet)
-                # Debug: print first few packets
+                # Debug: print first few packets or if explicitly requested
                 if self.sequence <= 3:
-                    print(f"[TX] Sent packet {self.sequence}: {bytes_sent} bytes, frame ends with {packet[-5:]}")
+                     print(f"[TX] Sent {'JSON' if use_json else 'Binary'} packet {self.sequence}: {len(packet)} bytes")
             else:
                 self.connection.sendall(packet)
                 if self.sequence <= 3:
-                    print(f"[TX] Sent packet {self.sequence}: {len(packet)} bytes via WiFi")
+                    print(f"[TX] Sent {'JSON' if use_json else 'Binary'} packet {self.sequence}: {len(packet)} bytes via WiFi")
             
             return True
         except Exception as e:
@@ -203,13 +216,21 @@ class EEGTransmitter:
                 if duration and (time.time() - start_time) > duration:
                     break
                 
-                if self.send_sample():
+                # Reload config to check for mode switches (simulating real-time switch)
+                # In a real app, this might be event-driven or less frequent
+                if sample_count % 10 == 0:
+                    importlib.reload(config)
+                
+                # Check format
+                current_format = config.DATA_FORMAT
+                
+                if self.send_sample(use_json=(current_format == 'json')):
                     sample_count += 1
                     
                     if verbose and sample_count % 100 == 0:
                         elapsed = time.time() - start_time
                         rate = sample_count / elapsed
-                        print(f"Sent {sample_count} packets ({rate:.1f} Hz)")
+                        print(f"Sent {sample_count} packets ({rate:.1f} Hz) | Format: {current_format}")
                 
                 # Respect sampling rate
                 time.sleep(1 / self.sampling_rate)
@@ -232,7 +253,7 @@ class EEGTransmitter:
 
 
 # Command-line interface
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description='EEG Data Transmitter (EEG Packet Format)')
     parser.add_argument('--channels', type=int, default=8, choices=[8, 16, 32],
                        help='Number of channels (8, 16, or 32; default: 8)')
@@ -285,3 +306,6 @@ if __name__ == "__main__":
     # Stream data
     tx.stream_data(duration=args.duration, verbose=args.verbose)
     tx.close()
+
+if __name__ == "__main__":
+    main()

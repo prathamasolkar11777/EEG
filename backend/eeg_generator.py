@@ -7,7 +7,7 @@ Generates realistic EEG data for adjustable number of channels.
 import numpy as np
 import time
 from typing import Generator, List, Tuple
-from common.config import get_logger
+from .common.config import get_logger
 
 logger = get_logger(__name__)
 
@@ -140,115 +140,76 @@ class MockEEGGenerator:
         else:
             return std_channels + [f"Ch{i+1}" for i in range(len(std_channels), self.num_channels)]
 
-    def _generate_frequency_component(self, freq: float, amplitude: float, 
-                                      t: float, phase: float = 0) -> float:
-        """Generate a sinusoidal component at specific frequency."""
-        return amplitude * np.sin(2 * np.pi * freq * t + phase)
+
     
     def generate_sample(self) -> np.ndarray:
         """
         Generate a single sample across all channels.
+        Vectorized implementation for performance.
         
         Returns:
             numpy array of shape (num_channels,) with EEG values in uV
         """
-        sample = np.zeros(self.num_channels)
         t = self.time_counter / self.sampling_rate
         
-        for ch in range(self.num_channels):
-            # Alpha band (8-13 Hz)
-            alpha = self._generate_frequency_component(
-                freq=10 + (ch % 5) * 0.5,
-                amplitude=self.alpha_amp + np.random.normal(0, 5),
-                t=t,
-                phase=ch * 0.5
-            )
-            
-            # Theta band (4-8 Hz)
-            theta = self._generate_frequency_component(
-                freq=6,
-                amplitude=self.theta_amp + np.random.normal(0, 3),
-                t=t,
-                phase=ch * 0.1
-            )
-            
-            # Beta band (13-30 Hz)
-            beta = self._generate_frequency_component(
-                freq=20,
-                amplitude=self.beta_amp + np.random.normal(0, 2),
-                t=t,
-                phase=ch * 0.3
-            )
-            
-            # 50Hz Powerline noise
-            powerline = self._generate_frequency_component(
-                freq=50,
-                amplitude=1,
-                t=t
-            )
-
-            # Delta band (0.5-4 Hz)
-            delta = self._generate_frequency_component(
-                freq=2,
-                amplitude=self.delta_amp + np.random.normal(0, 5),
-                t=t,
-                phase=ch * 0.05
-            )
-
-            # Gamma band (30-100 Hz)
-            gamma = self._generate_frequency_component(
-                freq=40,
-                amplitude=self.gamma_amp + np.random.normal(0, 2),
-                t=t,
-                phase=ch * 0.7
-            )
-            
-            eeg_value = alpha + theta + beta + delta + gamma + powerline
-            
-            # White noise
-            eeg_value += np.random.normal(0, self.noise_amp)
-            
-            
-            sample[ch] = eeg_value
+        # Base arrays (vectorized)
+        channels = np.arange(self.num_channels)
+        
+        # Generate all bands at once using broadcasting
+        # Frequencies vary slightly per channel to create realistic diversity
+        
+        # Alpha (8-13 Hz)
+        alpha_freqs = 10 + (channels % 5) * 0.5
+        alpha_phases = channels * 0.5
+        alpha = self.alpha_amp * np.sin(2 * np.pi * alpha_freqs * t + alpha_phases) + np.random.normal(0, 5, self.num_channels)
+        
+        # Theta (4-8 Hz)
+        theta = self.theta_amp * np.sin(2 * np.pi * 6 * t + channels * 0.1) + np.random.normal(0, 3, self.num_channels)
+        
+        # Beta (13-30 Hz)
+        beta = self.beta_amp * np.sin(2 * np.pi * 20 * t + channels * 0.3) + np.random.normal(0, 2, self.num_channels)
+        
+        # Delta (0.5-4 Hz)
+        delta = self.delta_amp * np.sin(2 * np.pi * 2 * t + channels * 0.05) + np.random.normal(0, 5, self.num_channels)
+        
+        # Gamma (30-100 Hz)
+        gamma = self.gamma_amp * np.sin(2 * np.pi * 40 * t + channels * 0.7) + np.random.normal(0, 2, self.num_channels)
+        
+        # Powerline (50Hz) - Synchronous
+        powerline = np.sin(2 * np.pi * 50 * t)
+        
+        # Combine
+        sample = alpha + theta + beta + delta + gamma + powerline
+        
+        # Add White Noise
+        sample += np.random.normal(0, self.noise_amp, self.num_channels)
         
         # Apply Simulation Mode Logic overrides/additions
-        t = self.time_counter / self.sampling_rate
-        
         if self.simulation_mode == "deep_sleep":
             # High amplitude Delta waves (0.5-2 Hz)
-            # Synchronized across channels
             delta_wave = 75.0 * np.sin(2 * np.pi * 1.0 * t)
             sample += delta_wave
             
         elif self.simulation_mode == "light_sleep":
-            # Sleep Spindles (12-14 Hz bursts)
-            # Occur every few seconds
+            # Sleep Spindles
             if (t % 5.0) < 1.0:
-                 spindle = 30.0 * np.sin(2 * np.pi * 13.0 * t) * np.sin(2 * np.pi * 2.0 * t) # AM modulation for burst shape
+                 spindle = 30.0 * np.sin(2 * np.pi * 13.0 * t) * np.sin(2 * np.pi * 2.0 * t)
                  sample += spindle
-            
-            # K-Complexes (random high amp biphasic)
-            # Simplified: occasional slow wave
+            # K-Complexes
             if (t % 10.0) > 9.0 and (t % 10.0) < 9.5:
+                # Simple localized high amp wave
                 k_complex = -100.0 * np.sin(2 * np.pi * 1.0 * t)
                 sample += k_complex
                 
         elif self.simulation_mode == "anesthesia":
-            # Burst Suppression
-            # Periods of silence (suppression) and high amplitude bursts
             cycle_time = t % 10.0
             if cycle_time < 6.0:
-                 # Suppression: very low amplitude
                  sample *= 0.1
             else:
-                 # Burst: high amplitude mixed freq
-                 noise = np.random.normal(0, 50, self.num_channels)
-                 sample += noise
+                 sample += np.random.normal(0, 50, self.num_channels)
 
         elif self.simulation_mode == "seizure":
-            # High amplitude spike-and-wave (3Hz)
-            # Hypersynchronous
-            spike = 200.0 * np.power(np.sin(2 * np.pi * 3.0 * t), 3) # Sharpened sine for spike look
+            spike = 200.0 * np.power(np.sin(2 * np.pi * 3.0 * t), 3)
             wave = 100.0 * np.sin(2 * np.pi * 1.0 * t)
             sample += (spike + wave)
 

@@ -17,11 +17,15 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
 from PyQt6.QtCore import QTimer, Qt
 from collections import deque
 from typing import List, Deque, TYPE_CHECKING
-from common import config
-from common.config import get_logger
+try:
+    from .common import config
+    from .common.config import get_logger
+except ImportError:
+    from common import config
+    from common.config import get_logger
 
 if TYPE_CHECKING:
-    from receiver import EEGReceiver
+    from .receiver import EEGReceiver
 
 logger = get_logger(__name__)
 
@@ -215,9 +219,11 @@ class EEGVisualizer(QMainWindow):
             
         # Add Data
         for pkt in pkts:
-            for i, val in enumerate(pkt['data']):
-                if i < len(self.buffers):
-                    self.buffers[i].append(val)
+            # pkt['data'] is now List[List[float]] (Chunk of samples)
+            for sample in pkt['data']:
+                for i, val in enumerate(sample):
+                    if i < len(self.buffers):
+                        self.buffers[i].append(val)
                     
         # Update Time Plots
         for i, curve in enumerate(self.time_curves):
